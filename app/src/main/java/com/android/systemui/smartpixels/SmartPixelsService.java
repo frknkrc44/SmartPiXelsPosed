@@ -222,7 +222,8 @@ public abstract class SmartPixelsService {
         try {
             WindowManager.LayoutParams params = getLayoutParams();
             windowManager.addView(view, params);
-        } catch (Exception e) {
+        } catch (Throwable e) {
+            XposedBridge.log("[SpSd - Main] Could not add the Smart Pixels overlay window: " + e);
             running = false;
             view = null;
             return;
@@ -245,7 +246,12 @@ public abstract class SmartPixelsService {
         mHandler.removeCallbacksAndMessages(null);
 
         if (view.getParent() == null) {
-            windowManager.addView(view, getLayoutParams());
+            try {
+                windowManager.addView(view, getLayoutParams());
+            } catch (Throwable e) {
+                XposedBridge.log("[SpSd - Main] Could not re-add the Smart Pixels overlay window: " + e);
+                return;
+            }
         }
 
         startCounter++;

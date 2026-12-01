@@ -28,8 +28,6 @@ import android.view.ViewGroup;
 
 import com.android.systemui.smartpixels.SmartPixelsService;
 
-import java.lang.reflect.Method;
-
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XC_MethodReplacement;
@@ -43,6 +41,7 @@ public class ModuleMain implements IXposedHookLoadPackage {
     private static final String SYSTEMUI_APP = SYSTEMUI_PKG + ".SystemUIApplication";
     private static final String SYSTEMUI_PANELBAR = SYSTEMUI_PKG + ".statusbar.phone.PanelBar";
     private static final String SYSTEMUI_SB = SYSTEMUI_PKG + ".statusbar.phone.PhoneStatusBarView";
+    private static final String SYSTEMUI_SHADE = SYSTEMUI_PKG + ".shade.NotificationShadeWindowView";
     private static final String SYSTEMUI_BC = SYSTEMUI_PKG + ".statusbar.policy.BatteryController";
     private static final String SYSTEMUI_BCIMPL = SYSTEMUI_PKG + ".statusbar.policy.BatteryControllerImpl";
     private static final String SYSTEMUI_MIUIBCIMPL = SYSTEMUI_PKG + ".statusbar.policy.MiuiBatteryControllerImpl";
@@ -64,6 +63,7 @@ public class ModuleMain implements IXposedHookLoadPackage {
 
     private SmartPixelsService mSmartPixelsService;
     private View mStatusBarView;
+    private boolean mAnchorIsStatusBar;
     // private View mNavBarView;
     private boolean mUsingWorkaroundForBS = false;
     private boolean mIsOEM = false;
@@ -233,17 +233,47 @@ public class ModuleMain implements IXposedHookLoadPackage {
         }
         */
 
-        Class<?> clazz2 = XposedHelpers.findClass(SYSTEMUI_SB, lpparam.classLoader);
+        // Which view we attach to depends on the SystemUI build. PhoneStatusBarView was removed
+        // in the Android 15/16 status bar refactor and never existed in MIUI/HyperOS, so fall
+        // back to the shade window, which is always attached.
+        Class<?> clazz2 = XposedHelpers.findClassIfExists(SYSTEMUI_SB, lpparam.classLoader);
+        mAnchorIsStatusBar = clazz2 != null;
 
-        Method onAttachedToWindowMethod = XposedHelpers.findMethodExactIfExists(clazz2, "onAttachedToWindow");
-        if (onAttachedToWindowMethod == null) {
+        if (clazz2 == null) {
             clazzPanelBar = XposedHelpers.findClassIfExists(SYSTEMUI_PANELBAR, lpparam.classLoader);
-            clazzApp = XposedHelpers.findClassIfExists(SYSTEMUI_APP, lpparam.classLoader);
+            clazz2 = clazzPanelBar;
+            mAnchorIsStatusBar = clazz2 != null;
         }
 
-        XposedHelpers.findAndHookMethod(clazzPanelBar != null ? clazzPanelBar : clazz2, "onAttachedToWindow", new XC_MethodHook() {
+        if (clazz2 == null) {
+            Class<?> shade = XposedHelpers.findClassIfExists(SYSTEMUI_SHADE, lpparam.classLoader);
+
+            // Only accept it if it overrides onAttachedToWindow, otherwise we would hook
+            // View.onAttachedToWindow and fire for every view in SystemUI.
+            if (shade != null && declaresOnAttachedToWindow(shade)) {
+                clazz2 = shade;
+                clazzApp = XposedHelpers.findClassIfExists(SYSTEMUI_APP, lpparam.classLoader);
+            }
+        }
+
+        if (clazz2 == null) {
+            XposedBridge.log("[SpSd - Main] Unsupported SystemUI, no usable anchor view. Tried "
+                    + SYSTEMUI_SB + ", " + SYSTEMUI_PANELBAR + ", " + SYSTEMUI_SHADE
+                    + ". Smart Pixels cannot start.");
+            return;
+        }
+
+        final Class<?> anchor = clazz2;
+        XposedBridge.log("[SpSd - Main] Anchor view: " + anchor.getName()
+                + " (status bar: " + mAnchorIsStatusBar + ")");
+
+        XposedHelpers.findAndHookMethod(anchor, "onAttachedToWindow", new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                if (!anchor.isInstance(param.thisObject) || !(param.thisObject instanceof View)) {
+                    return;
+                }
+
                 log("[SpSd - AW] " + param.thisObject + " " + param.method.getName());
 
                 mStatusBarView = (View) param.thisObject;
@@ -280,12 +310,14 @@ public class ModuleMain implements IXposedHookLoadPackage {
             }
         });
 
-        XposedHelpers.findAndHookMethod(clazzApp != null ? clazzApp : clazz2, "onConfigurationChanged", Configuration.class, new XC_MethodHook() {
+        XposedHelpers.findAndHookMethod(clazzApp != null ? clazzApp : anchor, "onConfigurationChanged", Configuration.class, new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) throws Throwable {
                 log("[SpSd - CC] " + param.thisObject + " " + param.method.getName());
 
-                mStatusBarView = (View) param.thisObject;
+                if (param.thisObject instanceof View) {
+                    mStatusBarView = (View) param.thisObject;
+                }
 
                 if (mSmartPixelsService == null) {
                     return;
@@ -303,9 +335,13 @@ public class ModuleMain implements IXposedHookLoadPackage {
             }
         });
 
-        XposedHelpers.findAndHookMethod(clazzPanelBar != null ? clazzPanelBar : clazz2, "onDetachedFromWindow", new XC_MethodHook() {
+        XposedHelpers.findAndHookMethod(anchor, "onDetachedFromWindow", new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                if (!anchor.isInstance(param.thisObject)) {
+                    return;
+                }
+
                 log("[SpSd - DW] " + param.thisObject + " " + param.method.getName());
 
                 mStatusBarView = (View) param.thisObject;
@@ -324,15 +360,23 @@ public class ModuleMain implements IXposedHookLoadPackage {
             }
         });
 
-        XposedHelpers.findAndHookMethod(clazz2, "onTouchEvent", MotionEvent.class, new XC_MethodHook() {
-            @Override
-            protected void afterHookedMethod(MethodHookParam param) throws Throwable {
-                if (mSmartPixelsService != null && mSmartPixelsService.dimDragEnabled) {
-                    dimControl((MotionEvent) param.args[0]);
-                    param.setResult(true);
+        // Only meaningful on the status bar view: dimControl() measures the status bar height and
+        // consumes the touch event, which would break the shade when anchored elsewhere.
+        if (mAnchorIsStatusBar) {
+            XposedHelpers.findAndHookMethod(anchor, "onTouchEvent", MotionEvent.class, new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) throws Throwable {
+                    if (!anchor.isInstance(param.thisObject)) {
+                        return;
+                    }
+
+                    if (mSmartPixelsService != null && mSmartPixelsService.dimDragEnabled) {
+                        dimControl((MotionEvent) param.args[0]);
+                        param.setResult(true);
+                    }
                 }
-            }
-        });
+            });
+        }
 
         mIsOEM = SystemProperties.isOEM();
     }
@@ -506,6 +550,15 @@ public class ModuleMain implements IXposedHookLoadPackage {
         mSmartPixelsService.mSettingsReceiver.onReceive(statusBarContext, refreshIntent);
     }
     // --- GravityBox inspirations - end --- //
+
+    private static boolean declaresOnAttachedToWindow(Class<?> clazz) {
+        try {
+            clazz.getDeclaredMethod("onAttachedToWindow");
+            return true;
+        } catch (NoSuchMethodException e) {
+            return false;
+        }
+    }
 
     void log(String text) {
         if (BuildConfig.DEBUG) {

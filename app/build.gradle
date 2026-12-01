@@ -8,14 +8,19 @@ final var localProperties = new Properties()
 final var localPropertiesFile = rootProject.file("local.properties")
 if (localPropertiesFile.exists()) {
     localProperties.load(localPropertiesFile.newInputStream())
+
+    logger.lifecycle(getAppExt().defaultConfig.toString())
 }
 
 ApplicationExtension getAppExt() {
     return getExtensions().findByType(ApplicationExtension.class)
 }
 
+var versionCodeExt = 16
+var versionNameExt = "1.16"
+
 base {
-    archivesName = "${rootProject.name.replace(" ", "_")}-v${getAppExt().defaultConfig.versionName}"
+    archivesName = "${rootProject.name.replace(" ", "_")}-v${versionNameExt}"
 }
 
 configure(getAppExt()) {
@@ -30,8 +35,8 @@ configure(getAppExt()) {
         applicationId = namespace
         minSdk = 24
         targetSdk = compileSdk
-        versionCode = 15
-        versionName = "1.15"
+        versionCode = versionCodeExt
+        versionName = versionNameExt
         multiDexEnabled = false
     }
 

@@ -8,8 +8,6 @@ final var localProperties = new Properties()
 final var localPropertiesFile = rootProject.file("local.properties")
 if (localPropertiesFile.exists()) {
     localProperties.load(localPropertiesFile.newInputStream())
-
-    logger.lifecycle(getAppExt().defaultConfig.toString())
 }
 
 ApplicationExtension getAppExt() {
@@ -67,6 +65,11 @@ configure(getAppExt()) {
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_21
         targetCompatibility JavaVersion.VERSION_21
+    }
+    packaging {
+        resources {
+            excludes += "kotlin/**"
+        }
     }
 }
 
